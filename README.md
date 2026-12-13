@@ -90,8 +90,11 @@ All configuration is done with environment variables. Invalid configuration is r
 | `RTSP_LISTEN` | `:8554` | RTSP listen address |
 | `RTSP_READ_USER`, `RTSP_READ_PASSWORD` | – | Require credentials for reading streams |
 | `STREAM_WIDTH`, `STREAM_HEIGHT` | `2560`, `1440` | Default output size |
-| `STREAM_FPS` | `15` | Output frame rate |
-| `IDLE_FPS` | `5` | Rate at which the still image is fed to the encoder while idle (lower = less CPU) |
+| `STREAM_FPS` | `15` | Frame rate while a clip plays |
+| `IDLE_FPS` | `5` | Frame rate of the still image while idle (lower = less CPU) |
+| `CONSTANT_FPS` | `false` | `true` forces a constant `STREAM_FPS` stream (the still image is duplicated while idle, which costs about as much CPU as playing a clip). Only needed if a client cannot cope with the variable frame rate |
+| `ENCODER` | `libx264` | `libx264` (software) or `vaapi` (Intel QuickSync hardware encoding and decoding, see below) |
+| `VAAPI_DEVICE` | `/dev/dri/renderD128` | Render node used with `ENCODER=vaapi` |
 | `VIDEO_BITRATE` | `4M` | H.264 bitrate |
 | `X264_PRESET` | `veryfast` | x264 preset. `ultrafast` uses noticeably less CPU |
 | `SETTLE_TIME` | `2s` | An uploaded file must be unchanged for this long before it is processed |
@@ -109,7 +112,27 @@ All configuration is done with environment variables. Invalid configuration is r
 * **Untrusted input:** clips are only decoded as MP4/MOV and ffmpeg is not allowed to follow references to other files or URLs, so a disguised playlist or script is rejected.
 * **After a restart** the last frame is restored from disk. Clips found on disk at startup are not played; the newest is used to recover the last frame if none is stored, then all are deleted. Without any frame a black picture is served.
 * **Cameras can only upload:** they can create directories, upload, rename and delete inside their directory; downloads are denied.
-* **CPU:** the stream is encoded continuously. At 2560x1440 an idle camera uses roughly 20–30 % of one CPU core with `veryfast`; lower `STREAM_WIDTH/HEIGHT`, `STREAM_FPS` or use `X264_PRESET=ultrafast` to reduce this.
+* **Variable frame rate:** while idle the still image is encoded at `IDLE_FPS`, while a clip plays at `STREAM_FPS`. A keyframe is sent at least every 2 seconds in both cases. Players that guess the frame rate from the stream may report a different value than either.
+* **CPU:** the stream is encoded continuously. To reduce the load, lower `STREAM_WIDTH/HEIGHT`, `STREAM_FPS` and `IDLE_FPS`, use `X264_PRESET=ultrafast`, or use hardware encoding.
+
+## Hardware encoding (Intel QuickSync)
+
+On Intel CPUs with an integrated GPU (for example the N100) `ENCODER=vaapi` moves the H.264 encoding and the HEVC decoding of the clips to the GPU. The amd64 image contains the Intel media driver. Pass the render node into the container and give the container user access to it:
+
+```yaml
+services:
+  ftp2rtsp:
+    image: ghcr.io/virtualzone/ftp2rtsp:latest
+    devices:
+      - /dev/dri:/dev/dri
+    group_add:
+      - "105"   # numeric group id of the "render" group on the host: getent group render
+    environment:
+      ENCODER: vaapi
+      # VAAPI_DEVICE: /dev/dri/renderD128
+```
+
+The container refuses to start with a clear message if the device cannot be opened. `X264_PRESET` has no effect with `vaapi`. Clips that the GPU cannot decode are decoded in software. Check `vainfo` on the host if the encoder keeps restarting: the log then shows ffmpeg's error.
 
 ## Logging
 

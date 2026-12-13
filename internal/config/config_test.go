@@ -38,6 +38,9 @@ func TestLoadDefaults(t *testing.T) {
 	if c.RescanInterval != time.Minute || c.Retention != 24*time.Hour || c.FrameTimeout != 10*time.Second {
 		t.Fatalf("new defaults wrong: %+v", c)
 	}
+	if c.ConstantFPS || c.VAAPIDevice != "" {
+		t.Fatalf("encoder defaults wrong: %+v", c)
+	}
 	if got, ok := c.CameraByName("vorgarten"); !ok || got.Name != "vorgarten" {
 		t.Fatal("CameraByName failed")
 	}
@@ -106,6 +109,9 @@ func TestLoadErrors(t *testing.T) {
 		{"short retention", append(base(), "RETENTION=30m"), "RETENTION"},
 		{"bad rescan", append(base(), "RESCAN_INTERVAL=often"), "RESCAN_INTERVAL"},
 		{"bad frame timeout", append(base(), "FRAME_TIMEOUT=0s"), "FRAME_TIMEOUT"},
+		{"bad encoder", append(base(), "ENCODER=nvenc"), "ENCODER"},
+		{"bad vaapi device", append(base(), "ENCODER=vaapi", "VAAPI_DEVICE=/etc/passwd"), "VAAPI_DEVICE"},
+		{"bad constant fps", append(base(), "CONSTANT_FPS=maybe"), "CONSTANT_FPS"},
 		{"odd stream dim", append(base(), "STREAM_WIDTH=1281"), "even"},
 	}
 	for _, tc := range cases {
@@ -133,5 +139,24 @@ func TestParsePortRange(t *testing.T) {
 		if _, err := parsePortRange(bad); err == nil {
 			t.Errorf("%q should fail", bad)
 		}
+	}
+}
+
+func TestLoadHardwareEncoder(t *testing.T) {
+	c, err := Load(append(base(), "ENCODER=vaapi", "CONSTANT_FPS=true"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.VAAPIDevice != "/dev/dri/renderD128" || !c.ConstantFPS {
+		t.Fatalf("got %+v", c)
+	}
+	c, err = Load(append(base(), "ENCODER=VAAPI", "VAAPI_DEVICE=/dev/dri/renderD129"))
+	if err != nil || c.VAAPIDevice != "/dev/dri/renderD129" {
+		t.Fatalf("got %+v, %v", c, err)
+	}
+	// VAAPI_DEVICE is ignored (and not required) for the software encoder
+	c, err = Load(append(base(), "ENCODER=libx264", "VAAPI_DEVICE=/dev/dri/renderD129"))
+	if err != nil || c.VAAPIDevice != "" {
+		t.Fatalf("got %+v, %v", c, err)
 	}
 }

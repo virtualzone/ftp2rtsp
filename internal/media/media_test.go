@@ -66,7 +66,7 @@ func readAll(t *testing.T, r streamer.FrameReader, spec streamer.Spec) (n int, l
 }
 
 func TestDecodeArgs(t *testing.T) {
-	a := DecodeArgs("/x/y.mp4", streamer.Spec{Width: 2560, Height: 1440, FPS: 15})
+	a := DecodeArgs("/x/y.mp4", streamer.Spec{Width: 2560, Height: 1440, FPS: 15}, "")
 	j := strings.Join(a, " ")
 	for _, want := range []string{"-i /x/y.mp4", "-an", "fps=15", "scale=2560:1440", "pad=2560:1440", "-f rawvideo", "pipe:1"} {
 		if !strings.Contains(j, want) {
@@ -197,11 +197,14 @@ func TestEncodeArgs(t *testing.T) {
 	o := EncoderOptions{Camera: "c", Spec: streamer.Spec{Width: 2560, Height: 1440, FPS: 15}, Bitrate: "4M", Preset: "veryfast", URL: "rtsp://127.0.0.1:8554/c"}
 	a := EncodeArgs(o)
 	j := strings.Join(a, " ")
-	for _, want := range []string{"-video_size 2560x1440", "-use_wallclock_as_timestamps 1", "-i pipe:0", "fps=15", "-c:v libx264", "-preset veryfast",
-		"-g 30", "-bf 0", "-b:v 4M", "-an", "-f rtsp -rtsp_transport tcp rtsp://127.0.0.1:8554/c"} {
+	for _, want := range []string{"-video_size 2560x1440", "-use_wallclock_as_timestamps 1", "-i pipe:0", "-fps_mode passthrough", "-c:v libx264", "-preset veryfast",
+		"-g 30", "-force_key_frames expr:gte(t,n_forced*2)", "-bf 0", "-b:v 4M", "-an", "-f rtsp -rtsp_transport tcp rtsp://127.0.0.1:8554/c"} {
 		if !strings.Contains(j, want) {
 			t.Errorf("args lack %q:\n%s", want, j)
 		}
+	}
+	if strings.Contains(j, "fps=") || strings.Contains(j, "vaapi") {
+		t.Errorf("default args must be variable-rate software: %s", j)
 	}
 	o.Output = []string{"-f", "null", "-"}
 	a = EncodeArgs(o)
@@ -395,7 +398,7 @@ func TestDisguisedFilesAreRejected(t *testing.T) {
 }
 
 func TestDecodeArgsRestrictContainerAndProtocols(t *testing.T) {
-	j := strings.Join(DecodeArgs("/x.mp4", streamer.Spec{Width: 2, Height: 2, FPS: 1}), " ")
+	j := strings.Join(DecodeArgs("/x.mp4", streamer.Spec{Width: 2, Height: 2, FPS: 1}, ""), " ")
 	if !strings.Contains(j, "-protocol_whitelist file -f mov -i /x.mp4") {
 		t.Fatalf("args: %s", j)
 	}
@@ -420,5 +423,105 @@ func TestDecoderFrameTimeout(t *testing.T) {
 	}
 	if d := time.Since(start); d > 5*time.Second {
 		t.Fatalf("timeout took %s", d)
+	}
+}
+
+func TestEncodeArgsConstantFPS(t *testing.T) {
+	o := EncoderOptions{Camera: "c", Spec: streamer.Spec{Width: 64, Height: 48, FPS: 15}, Bitrate: "1M", Preset: "veryfast", URL: "u", ConstantFPS: true}
+	j := strings.Join(EncodeArgs(o), " ")
+	if !strings.Contains(j, "-vf fps=15") || strings.Contains(j, "passthrough") {
+		t.Fatalf("args: %s", j)
+	}
+}
+
+func TestEncodeArgsVAAPI(t *testing.T) {
+	o := EncoderOptions{Camera: "c", Spec: streamer.Spec{Width: 2560, Height: 1440, FPS: 15}, Bitrate: "4M", Preset: "veryfast", URL: "u", VAAPIDevice: "/dev/dri/renderD128"}
+	j := strings.Join(EncodeArgs(o), " ")
+	for _, want := range []string{"-vaapi_device /dev/dri/renderD128", "-vf format=nv12,hwupload", "-c:v h264_vaapi", "-profile:v high",
+		"-fps_mode passthrough", "-b:v 4M", "-g 30", "-bf 0"} {
+		if !strings.Contains(j, want) {
+			t.Errorf("args lack %q:\n%s", want, j)
+		}
+	}
+	if strings.Contains(j, "libx264") || strings.Contains(j, "-preset") {
+		t.Errorf("software options leaked into VAAPI args: %s", j)
+	}
+	// the device must be declared before it is used by the filter graph
+	if strings.Index(j, "-vaapi_device") > strings.Index(j, "-i pipe:0") {
+		t.Errorf("-vaapi_device must precede -i: %s", j)
+	}
+	o.ConstantFPS = true
+	j = strings.Join(EncodeArgs(o), " ")
+	if !strings.Contains(j, "-vf fps=15,format=nv12,hwupload") {
+		t.Errorf("constant fps + vaapi: %s", j)
+	}
+}
+
+func TestDecodeArgsVAAPI(t *testing.T) {
+	j := strings.Join(DecodeArgs("/x.mp4", streamer.Spec{Width: 2, Height: 2, FPS: 1}, "/dev/dri/renderD128"), " ")
+	if !strings.Contains(j, "-hwaccel vaapi -hwaccel_device /dev/dri/renderD128") {
+		t.Fatalf("args: %s", j)
+	}
+	// hardware options must come before the input
+	if strings.Index(j, "-hwaccel") > strings.Index(j, "-i /x.mp4") {
+		t.Fatalf("-hwaccel after -i: %s", j)
+	}
+	if strings.Contains(strings.Join(DecodeArgs("/x.mp4", streamer.Spec{Width: 2, Height: 2, FPS: 1}, ""), " "), "hwaccel") {
+		t.Fatal("hwaccel without device")
+	}
+}
+
+// encodedFrames runs the encoder with the given options, writes `frames`
+// frames 100 ms apart and returns how many frames ended up in the output.
+func encodedFrames(t *testing.T, constant bool, frames int) int {
+	t.Helper()
+	spec := streamer.Spec{Width: 64, Height: 48, FPS: 20}
+	out := filepath.Join(t.TempDir(), "out.mkv")
+	e := NewEncoder(EncoderOptions{
+		Camera: "c", FFmpegPath: "ffmpeg", Spec: spec, Bitrate: "500k", Preset: "ultrafast", ConstantFPS: constant,
+		Output: []string{"-f", "matroska", out}, MinBackoff: time.Hour,
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { e.Run(ctx); close(done) }()
+	defer func() { cancel(); <-done }()
+	frame := bytes.Repeat([]byte{100}, spec.FrameSize())
+	deadline := time.Now().Add(10 * time.Second)
+	for e.WriteFrame(frame) != nil {
+		if time.Now().After(deadline) {
+			t.Fatal("encoder never became writable")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	for i := 1; i < frames; i++ {
+		time.Sleep(100 * time.Millisecond)
+		if err := e.WriteFrame(frame); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cancel()
+	<-done
+	b, err := exec.Command("ffprobe", "-v", "error", "-count_frames", "-select_streams", "v:0",
+		"-show_entries", "stream=nb_read_frames", "-of", "csv=p=0", out).Output()
+	if err != nil {
+		t.Fatalf("ffprobe: %v", err)
+	}
+	n, err := strconv.Atoi(strings.TrimSpace(string(b)))
+	if err != nil {
+		t.Fatalf("frame count %q: %v", b, err)
+	}
+	return n
+}
+
+func TestEncoderIdleFramesAreNotDuplicated(t *testing.T) {
+	needFFmpeg(t)
+	// 10 frames, 100 ms apart, with a 20 fps stream spec: the variable-rate
+	// encoder emits exactly the frames it was given, the constant-rate one
+	// fills the gaps (about twice as many).
+	if n := encodedFrames(t, false, 10); n != 10 {
+		t.Errorf("variable frame rate: %d frames, want 10", n)
+	}
+	if n := encodedFrames(t, true, 10); n < 15 {
+		t.Errorf("constant frame rate: %d frames, want >= 15 (duplicated)", n)
 	}
 }

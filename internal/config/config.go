@@ -42,6 +42,12 @@ type Config struct {
 	IdleFPS      int
 	VideoBitrate string
 	X264Preset   string
+	// ConstantFPS makes the stream a constant STREAM_FPS (frames are
+	// duplicated while idle) instead of variable frame rate.
+	ConstantFPS bool
+	// VAAPIDevice is the DRM render node used for hardware encoding and
+	// decoding; empty means software (libx264).
+	VAAPIDevice string
 
 	// SettleTime is how long a file must be unchanged before it is
 	// considered completely uploaded.
@@ -96,6 +102,7 @@ func Load(environ []string) (*Config, error) {
 		IdleFPS:          l.integer("IDLE_FPS", 5, 1, 60),
 		VideoBitrate:     l.str("VIDEO_BITRATE", "4M"),
 		X264Preset:       l.str("X264_PRESET", "veryfast"),
+		ConstantFPS:      l.boolean("CONSTANT_FPS", false),
 		SettleTime:       l.duration("SETTLE_TIME", 2*time.Second),
 		RescanInterval:   l.duration("RESCAN_INTERVAL", time.Minute),
 		Retention:        l.duration("RETENTION", 24*time.Hour),
@@ -105,6 +112,16 @@ func Load(environ []string) (*Config, error) {
 		MediaMTXPath:     l.str("MEDIAMTX_PATH", "mediamtx"),
 		LogLevel:         strings.ToLower(l.str("LOG_LEVEL", "info")),
 		LogFormat:        strings.ToLower(l.str("LOG_FORMAT", "text")),
+	}
+	switch enc := strings.ToLower(l.str("ENCODER", "libx264")); enc {
+	case "libx264":
+	case "vaapi":
+		c.VAAPIDevice = l.str("VAAPI_DEVICE", "/dev/dri/renderD128")
+		if !strings.HasPrefix(c.VAAPIDevice, "/dev/") {
+			l.errf("VAAPI_DEVICE %q must be a device path below /dev/", c.VAAPIDevice)
+		}
+	default:
+		l.errf("ENCODER %q is invalid (use libx264 or vaapi)", enc)
 	}
 	defW := l.integer("STREAM_WIDTH", 2560, 16, 7680)
 	defH := l.integer("STREAM_HEIGHT", 1440, 16, 4320)
@@ -196,6 +213,19 @@ func (l *loader) integer(key string, def, min, max int) int {
 		return def
 	}
 	return n
+}
+
+func (l *loader) boolean(key string, def bool) bool {
+	v := strings.TrimSpace(l.env[key])
+	if v == "" {
+		return def
+	}
+	b, err := strconv.ParseBool(v)
+	if err != nil {
+		l.errf("%s %q is not a boolean (true/false)", key, v)
+		return def
+	}
+	return b
 }
 
 func (l *loader) duration(key string, def time.Duration) time.Duration {

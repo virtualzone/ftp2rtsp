@@ -30,6 +30,14 @@ func Run(ctx context.Context, cfg *config.Config, log *slog.Logger) error {
 	if err := os.MkdirAll(filepath.Join(cfg.DataDir, ".state"), 0o755); err != nil {
 		return fmt.Errorf("data dir: %w", err)
 	}
+	if cfg.VAAPIDevice != "" {
+		f, err := os.OpenFile(cfg.VAAPIDevice, os.O_RDWR, 0)
+		if err != nil {
+			return fmt.Errorf("ENCODER=vaapi: cannot open %s (is /dev/dri passed to the container and is the user in the render group?): %w", cfg.VAAPIDevice, err)
+		}
+		_ = f.Close()
+		log.Info("hardware video acceleration enabled", "encoder", "h264_vaapi", "device", cfg.VAAPIDevice)
+	}
 	var wg sync.WaitGroup
 	ctx, cancel := context.WithCancel(ctx)
 	defer func() {
@@ -80,7 +88,7 @@ func Run(ctx context.Context, cfg *config.Config, log *slog.Logger) error {
 
 	// 3. per camera streamer + encoder
 	streamers := map[string]*streamer.Streamer{}
-	decoder := &media.FFmpegDecoder{Path: cfg.FFmpegPath, FrameTimeout: cfg.FrameTimeout}
+	decoder := &media.FFmpegDecoder{Path: cfg.FFmpegPath, FrameTimeout: cfg.FrameTimeout, VAAPIDevice: cfg.VAAPIDevice}
 	for _, c := range cfg.Cameras {
 		spec := streamer.Spec{Width: c.Width, Height: c.Height, FPS: cfg.StreamFPS}
 		url, err := mediamtx.PublishURL(cfg, c.Name)
@@ -89,7 +97,7 @@ func Run(ctx context.Context, cfg *config.Config, log *slog.Logger) error {
 		}
 		enc := media.NewEncoder(media.EncoderOptions{
 			Camera: c.Name, FFmpegPath: cfg.FFmpegPath, Spec: spec,
-			Bitrate: cfg.VideoBitrate, Preset: cfg.X264Preset, URL: url, Log: log,
+			Bitrate: cfg.VideoBitrate, Preset: cfg.X264Preset, VAAPIDevice: cfg.VAAPIDevice, ConstantFPS: cfg.ConstantFPS, URL: url, Log: log,
 		})
 		s := streamer.New(streamer.Options{
 			Camera: c.Name, Spec: spec, IdleFPS: cfg.IdleFPS,

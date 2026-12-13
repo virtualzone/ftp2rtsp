@@ -25,17 +25,26 @@ type FFmpegDecoder struct {
 	// FrameTimeout aborts a clip when no frame arrives for this long
 	// (default 10s).
 	FrameTimeout time.Duration
+	// VAAPIDevice enables VAAPI hardware decoding when set.
+	VAAPIDevice string
 }
 
 // ErrFrameTimeout is returned by ReadFrame when the decoder stalls.
 var ErrFrameTimeout = errors.New("decoder produced no frame in time")
 
 // DecodeArgs returns the ffmpeg arguments used to decode path.
-func DecodeArgs(path string, spec streamer.Spec) []string {
+//
+// A non-empty vaapiDevice enables VAAPI hardware decoding. Frames are copied
+// back to system memory, and ffmpeg falls back to software decoding when the
+// device cannot decode the clip's codec or profile.
+func DecodeArgs(path string, spec streamer.Spec, vaapiDevice string) []string {
 	w, h := spec.Width, spec.Height
 	vf := fmt.Sprintf("fps=%d,scale=%d:%d:force_original_aspect_ratio=decrease,pad=%d:%d:(ow-iw)/2:(oh-ih)/2,setsar=1,format=yuv420p", spec.FPS, w, h, w, h)
-	return []string{
-		"-nostdin", "-hide_banner", "-v", "error",
+	args := []string{"-nostdin", "-hide_banner", "-v", "error"}
+	if vaapiDevice != "" {
+		args = append(args, "-hwaccel", "vaapi", "-hwaccel_device", vaapiDevice)
+	}
+	return append(args,
 		// Clips are untrusted uploads: only accept the MP4/MOV container and
 		// never follow references to other files or network locations.
 		"-protocol_whitelist", "file", "-f", "mov",
@@ -43,13 +52,13 @@ func DecodeArgs(path string, spec streamer.Spec) []string {
 		"-map", "0:v:0", "-an", "-sn",
 		"-vf", vf,
 		"-f", "rawvideo", "-pix_fmt", "yuv420p", "pipe:1",
-	}
+	)
 }
 
 // Open starts decoding path.
 func (d *FFmpegDecoder) Open(ctx context.Context, path string, spec streamer.Spec) (streamer.FrameReader, error) {
 	ctx, cancel := context.WithCancel(ctx)
-	cmd := exec.CommandContext(ctx, d.Path, DecodeArgs(path, spec)...)
+	cmd := exec.CommandContext(ctx, d.Path, DecodeArgs(path, spec, d.VAAPIDevice)...)
 	stderr := &limitedBuffer{max: 4096}
 	cmd.Stderr = stderr
 	out, err := cmd.StdoutPipe()
