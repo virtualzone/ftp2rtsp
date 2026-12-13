@@ -241,3 +241,25 @@ func TestWaitForPortHonoursContext(t *testing.T) {
 		t.Fatal("expected error")
 	}
 }
+
+func TestRunFailsWhenVAAPIDeviceMissing(t *testing.T) {
+	f := newFixture(t, true)
+	f.cfg.VAAPIDevice = filepath.Join(t.TempDir(), "renderD128")
+	err := Run(context.Background(), f.cfg, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err == nil || !strings.Contains(err.Error(), "ENCODER=vaapi") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestRunAnnouncesVAAPI(t *testing.T) {
+	f := newFixture(t, true)
+	dev := filepath.Join(t.TempDir(), "renderD128")
+	if err := os.WriteFile(dev, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f.cfg.VAAPIDevice = dev
+	f.start(t)
+	eventually(t, "VAAPI log line", func() bool {
+		return strings.Contains(f.logs.String(), "hardware video acceleration enabled")
+	})
+}
