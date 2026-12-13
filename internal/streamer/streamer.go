@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"os"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -75,6 +76,11 @@ type Streamer struct {
 	frames    int
 	started   time.Time
 	hasStored bool
+
+	// asynchronous persistence of the last frame
+	saveMu  sync.Mutex
+	saveSeq atomic.Uint64
+	saveWG  sync.WaitGroup
 
 	stateMu sync.Mutex
 	playing bool
@@ -303,9 +309,7 @@ func (s *Streamer) finish(reason string, err error) {
 	}
 	if s.frames > 0 {
 		s.hasStored = true
-		if serr := s.o.Store.Save(s.o.Spec, s.cur); serr != nil {
-			s.log.Warn("cannot store last frame", "err", serr)
-		}
+		s.saveAsync(s.cur)
 	}
 	s.removeClip(s.clip)
 	s.clip = ""
@@ -316,6 +320,27 @@ func (s *Streamer) stop(reason string) {
 	if p := s.takePending(); p != "" {
 		s.removeClip(p)
 	}
+	s.saveWG.Wait()
+}
+
+// saveAsync persists frame in the background so that encoding the JPEG does
+// not stall the frame feed. Saves are serialised and a newer save supersedes
+// an older one that has not started yet.
+func (s *Streamer) saveAsync(frame []byte) {
+	cp := append([]byte(nil), frame...) // the pump reuses its buffers
+	seq := s.saveSeq.Add(1)
+	s.saveWG.Add(1)
+	go func() {
+		defer s.saveWG.Done()
+		s.saveMu.Lock()
+		defer s.saveMu.Unlock()
+		if seq != s.saveSeq.Load() {
+			return // superseded by a newer frame
+		}
+		if err := s.o.Store.Save(s.o.Spec, cp); err != nil {
+			s.log.Warn("cannot store last frame", "err", err)
+		}
+	}()
 }
 
 func (s *Streamer) removeClip(path string) {

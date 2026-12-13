@@ -35,6 +35,9 @@ type Options struct {
 	Validate func(path string) error
 	// ValidateRetries is how often a failed validation is retried (default 5).
 	ValidateRetries int
+	// RescanInterval, if positive, makes the watcher periodically scan the
+	// camera directories as a safety net for lost file system events.
+	RescanInterval time.Duration
 	// RetryDelay is the wait between validation retries (default Settle).
 	RetryDelay time.Duration
 	Log        *slog.Logger
@@ -60,8 +63,11 @@ type Watcher struct {
 	mu      sync.Mutex
 	pending map[string]*pendingFile
 	emitted map[string]sig
-	out     chan<- Event
-	ctx     context.Context
+	// rejected remembers clips that failed validation for good, so a rescan
+	// does not retry them until they change.
+	rejected map[string]sig
+	out      chan<- Event
+	ctx      context.Context
 }
 
 // New creates a Watcher and registers watches for all existing directories.
@@ -83,11 +89,12 @@ func New(o Options) (*Watcher, error) {
 		return nil, err
 	}
 	w := &Watcher{
-		o:       o,
-		log:     o.Log.With("component", "watcher"),
-		fsw:     fsw,
-		pending: map[string]*pendingFile{},
-		emitted: map[string]sig{},
+		o:        o,
+		log:      o.Log.With("component", "watcher"),
+		fsw:      fsw,
+		pending:  map[string]*pendingFile{},
+		emitted:  map[string]sig{},
+		rejected: map[string]sig{},
 	}
 	for cam, root := range o.Roots {
 		if err := os.MkdirAll(root, 0o755); err != nil {
@@ -183,10 +190,18 @@ func (w *Watcher) Run(ctx context.Context, out chan<- Event) {
 		}
 		w.mu.Unlock()
 	}()
+	var rescan <-chan time.Time
+	if w.o.RescanInterval > 0 {
+		t := time.NewTicker(w.o.RescanInterval)
+		defer t.Stop()
+		rescan = t.C
+	}
 	for {
 		select {
 		case <-ctx.Done():
 			return
+		case <-rescan:
+			w.Rescan()
 		case err, ok := <-w.fsw.Errors:
 			if !ok {
 				return
@@ -205,6 +220,7 @@ func (w *Watcher) handle(ev fsnotify.Event) {
 	if ev.Has(fsnotify.Remove) || ev.Has(fsnotify.Rename) {
 		w.mu.Lock()
 		delete(w.emitted, ev.Name)
+		delete(w.rejected, ev.Name)
 		w.mu.Unlock()
 		return
 	}
@@ -299,6 +315,9 @@ func (w *Watcher) check(path string) {
 			w.mu.Unlock()
 			if tries > w.o.ValidateRetries {
 				w.log.Error("clip rejected, giving up", "file", path, "err", err, "attempts", tries)
+				w.mu.Lock()
+				w.rejected[path] = sig{size, info.ModTime()}
+				w.mu.Unlock()
 				w.drop(path)
 				return
 			}
@@ -324,5 +343,45 @@ func (w *Watcher) check(path string) {
 	select {
 	case out <- Event{Camera: cam, Path: path}:
 	case <-ctx.Done():
+	}
+}
+
+// Rescan walks the camera directories and picks up what file system events
+// may have missed: directories without a watch and clips that were neither
+// processed nor rejected. It is safe to call at any time.
+func (w *Watcher) Rescan() {
+	found := 0
+	for _, root := range w.o.Roots {
+		_ = filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+			if err != nil {
+				return nil
+			}
+			if d.IsDir() {
+				if err := w.fsw.Add(p); err != nil {
+					w.log.Warn("cannot watch directory during rescan", "dir", p, "err", err)
+				}
+				return nil
+			}
+			if !isClip(p) {
+				return nil
+			}
+			info, err := d.Info()
+			if err != nil {
+				return nil
+			}
+			cur := sig{info.Size(), info.ModTime()}
+			w.mu.Lock()
+			_, pending := w.pending[p]
+			seen := w.emitted[p] == cur || w.rejected[p] == cur
+			w.mu.Unlock()
+			if !pending && !seen {
+				found++
+				w.schedule(p)
+			}
+			return nil
+		})
+	}
+	if found > 0 {
+		w.log.Warn("rescan found clips that were missed by file system events", "count", found)
 	}
 }

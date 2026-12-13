@@ -328,9 +328,7 @@ func TestPlayClipThenHoldLastFrameAndDelete(t *testing.T) {
 	if !bytes.Equal(seq, want) && !bytes.Equal(seq, want[1:]) {
 		t.Fatalf("sequence = %v, want %v", seq, want)
 	}
-	if f, n := r.st.savedFrame(); n != 1 || f[0] != 3 {
-		t.Fatalf("store: saves=%d frame=%v", n, f)
-	}
+	eventually(t, "last frame stored", func() bool { f, n := r.st.savedFrame(); return n == 1 && f[0] == 3 })
 	if got := r.rm.snapshot(); got[0] != "a.mp4" {
 		t.Fatalf("removed %v", got)
 	}
@@ -368,9 +366,7 @@ func TestPreemptNewerClipWhilePlaying(t *testing.T) {
 	if rem[0] != "a.mp4" || rem[1] != "b.mp4" {
 		t.Fatalf("removed %v", rem)
 	}
-	if f, _ := r.st.savedFrame(); f[0] != 51 {
-		t.Fatalf("last stored frame should be from b, got %d", f[0])
-	}
+	eventually(t, "last stored frame is from b", func() bool { f, _ := r.st.savedFrame(); return len(f) > 0 && f[0] == 51 })
 }
 
 func TestPendingClipReplacedBeforeStart(t *testing.T) {
@@ -417,9 +413,7 @@ func TestDecodeErrorMidClipKeepsLastFrame(t *testing.T) {
 	defer stop()
 	r.s.Submit("a.mp4")
 	eventually(t, "deleted", func() bool { return len(r.rm.snapshot()) == 1 })
-	if f, n := r.st.savedFrame(); n != 1 || f[0] != 5 {
-		t.Fatalf("store: %d %v", n, f)
-	}
+	eventually(t, "frame stored", func() bool { f, n := r.st.savedFrame(); return n == 1 && f[0] == 5 })
 }
 
 func TestTruncatedClipCountsAsEnd(t *testing.T) {
@@ -533,5 +527,46 @@ func TestNoteSinkErrorRateLimit(t *testing.T) {
 	r.s.noteSinkOK()
 	if r.s.sinkErr.failing || r.s.sinkErr.dropped != 0 {
 		t.Fatalf("%+v", r.s.sinkErr)
+	}
+}
+
+// blockingStore blocks Save until released, to prove that persistence does not
+// stall the frame feed.
+type blockingStore struct {
+	fakeStore
+	release chan struct{}
+	started chan struct{}
+}
+
+func (b *blockingStore) Save(spec Spec, f []byte) error {
+	select {
+	case b.started <- struct{}{}:
+	default:
+	}
+	<-b.release
+	return b.fakeStore.Save(spec, f)
+}
+
+func TestSlowStoreDoesNotStallFrameFeed(t *testing.T) {
+	r := newRig(t, 100)
+	bs := &blockingStore{release: make(chan struct{}), started: make(chan struct{}, 4)}
+	r.s.o.Store = bs
+	r.dec.readers["a.mp4"] = newReader(1, 2)
+	r.dec.readers["b.mp4"] = newReader(3)
+	r.s.Init(context.Background(), nil)
+	stop := r.run(t)
+	r.s.Submit("a.mp4")
+	eventually(t, "a deleted", func() bool { return len(r.rm.snapshot()) == 1 })
+	<-bs.started // save of a's last frame is now blocked
+	n := len(r.sink.snapshot())
+	eventually(t, "frames keep flowing while the save is blocked", func() bool { return len(r.sink.snapshot()) > n+3 })
+	// a second clip finishing supersedes the pending (not yet started) save
+	r.s.Submit("b.mp4")
+	eventually(t, "b deleted", func() bool { return len(r.rm.snapshot()) == 2 })
+	close(bs.release)
+	stop() // waits for background saves
+	f, n2 := bs.savedFrame()
+	if n2 == 0 || f[0] != 3 {
+		t.Fatalf("saves=%d last=%v; the newest frame must win", n2, f)
 	}
 }

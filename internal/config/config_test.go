@@ -35,6 +35,9 @@ func TestLoadDefaults(t *testing.T) {
 	if c.StreamFPS != 15 || c.IdleFPS != 5 || c.VideoBitrate != "4M" || c.SettleTime != 2*time.Second {
 		t.Fatalf("defaults wrong: %+v", c)
 	}
+	if c.RescanInterval != time.Minute || c.Retention != 24*time.Hour || c.FrameTimeout != 10*time.Second {
+		t.Fatalf("new defaults wrong: %+v", c)
+	}
 	if got, ok := c.CameraByName("vorgarten"); !ok || got.Name != "vorgarten" {
 		t.Fatal("CameraByName failed")
 	}
@@ -52,6 +55,7 @@ func TestLoadOverrides(t *testing.T) {
 		"LOG_LEVEL=DEBUG", "LOG_FORMAT=json", "SETTLE_TIME=500ms",
 		"RTSP_READ_USER=u", "RTSP_READ_PASSWORD=p",
 		"FTP_TLS_CERT=/c", "FTP_TLS_KEY=/k",
+		"RETENTION=48h", "RESCAN_INTERVAL=30s", "FRAME_TIMEOUT=3s",
 	)
 	c, err := Load(env)
 	if err != nil {
@@ -64,6 +68,9 @@ func TestLoadOverrides(t *testing.T) {
 		t.Fatalf("dims = %+v", c.Cameras)
 	}
 	if c.StreamFPS != 10 || c.IdleFPS != 2 || c.FTPPassivePorts != [2]int{40000, 40002} {
+		t.Fatalf("cfg = %+v", c)
+	}
+	if c.Retention != 48*time.Hour || c.RescanInterval != 30*time.Second || c.FrameTimeout != 3*time.Second {
 		t.Fatalf("cfg = %+v", c)
 	}
 	if c.LogLevel != "debug" || c.LogFormat != "json" || c.SettleTime != 500*time.Millisecond {
@@ -96,6 +103,9 @@ func TestLoadErrors(t *testing.T) {
 		{"bad bitrate", append(base(), "VIDEO_BITRATE=fast"), "VIDEO_BITRATE"},
 		{"bad preset", append(base(), "X264_PRESET=turbo"), "X264_PRESET"},
 		{"bad duration", append(base(), "SETTLE_TIME=-1s"), "SETTLE_TIME"},
+		{"short retention", append(base(), "RETENTION=30m"), "RETENTION"},
+		{"bad rescan", append(base(), "RESCAN_INTERVAL=often"), "RESCAN_INTERVAL"},
+		{"bad frame timeout", append(base(), "FRAME_TIMEOUT=0s"), "FRAME_TIMEOUT"},
 		{"odd stream dim", append(base(), "STREAM_WIDTH=1281"), "even"},
 	}
 	for _, tc := range cases {

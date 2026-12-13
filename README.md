@@ -95,6 +95,9 @@ All configuration is done with environment variables. Invalid configuration is r
 | `VIDEO_BITRATE` | `4M` | H.264 bitrate |
 | `X264_PRESET` | `veryfast` | x264 preset. `ultrafast` uses noticeably less CPU |
 | `SETTLE_TIME` | `2s` | An uploaded file must be unchanged for this long before it is processed |
+| `RETENTION` | `24h` | Files that are never played (snapshots, rejected clips, leftovers) and empty directories are deleted after this time (minimum `1h`) |
+| `RESCAN_INTERVAL` | `1m` | Safety-net scan for clips whose file system events were missed |
+| `FRAME_TIMEOUT` | `10s` | A clip is aborted and discarded if the decoder produces no frame for this long |
 | `LOG_LEVEL` | `info` | `debug`, `info`, `warn`, `error` |
 | `LOG_FORMAT` | `text` | `text` or `json` |
 | `FFMPEG_PATH`, `FFPROBE_PATH`, `MEDIAMTX_PATH` | `ffmpeg`, `ffprobe`, `mediamtx` | Binary locations (the image has them on `PATH`) |
@@ -102,7 +105,8 @@ All configuration is done with environment variables. Invalid configuration is r
 ## Behaviour
 
 * **Newest wins:** if a clip arrives while another one plays, playback switches to the new clip immediately.
-* **Clips are deleted** after playback (or when skipped / unreadable). Only the last frame (`.state/<camera>/last.jpg`) is kept.
+* **Clips are deleted** after playback (or when skipped / unreadable). Only the last frame (`.state/<camera>/last.jpg`) is kept. Other uploaded files (e.g. JPEG snapshots) and clips that fail validation are removed after `RETENTION`.
+* **Untrusted input:** clips are only decoded as MP4/MOV and ffmpeg is not allowed to follow references to other files or URLs, so a disguised playlist or script is rejected.
 * **After a restart** the last frame is restored from disk. Clips found on disk at startup are not played; the newest is used to recover the last frame if none is stored, then all are deleted. Without any frame a black picture is served.
 * **Cameras can only upload:** they can create directories, upload, rename and delete inside their directory; downloads are denied.
 * **CPU:** the stream is encoded continuously. At 2560x1440 an idle camera uses roughly 20–30 % of one CPU core with `veryfast`; lower `STREAM_WIDTH/HEIGHT`, `STREAM_FPS` or use `X264_PRESET=ultrafast` to reduce this.

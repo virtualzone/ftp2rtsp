@@ -11,6 +11,8 @@ import (
 	"os/exec"
 	"strings"
 	"sync"
+	"sync/atomic"
+	"time"
 
 	"github.com/virtualzone/ftp2rtsp/internal/streamer"
 )
@@ -20,7 +22,13 @@ import (
 // read, so the caller controls the pace.
 type FFmpegDecoder struct {
 	Path string // ffmpeg binary
+	// FrameTimeout aborts a clip when no frame arrives for this long
+	// (default 10s).
+	FrameTimeout time.Duration
 }
+
+// ErrFrameTimeout is returned by ReadFrame when the decoder stalls.
+var ErrFrameTimeout = errors.New("decoder produced no frame in time")
 
 // DecodeArgs returns the ffmpeg arguments used to decode path.
 func DecodeArgs(path string, spec streamer.Spec) []string {
@@ -28,6 +36,9 @@ func DecodeArgs(path string, spec streamer.Spec) []string {
 	vf := fmt.Sprintf("fps=%d,scale=%d:%d:force_original_aspect_ratio=decrease,pad=%d:%d:(ow-iw)/2:(oh-ih)/2,setsar=1,format=yuv420p", spec.FPS, w, h, w, h)
 	return []string{
 		"-nostdin", "-hide_banner", "-v", "error",
+		// Clips are untrusted uploads: only accept the MP4/MOV container and
+		// never follow references to other files or network locations.
+		"-protocol_whitelist", "file", "-f", "mov",
 		"-i", path,
 		"-map", "0:v:0", "-an", "-sn",
 		"-vf", vf,
@@ -50,7 +61,14 @@ func (d *FFmpegDecoder) Open(ctx context.Context, path string, spec streamer.Spe
 		cancel()
 		return nil, err
 	}
-	return &ffmpegReader{cmd: cmd, out: out, cancel: cancel, stderr: stderr}, nil
+	to := d.FrameTimeout
+	if to <= 0 {
+		to = 10 * time.Second
+	}
+	r := &ffmpegReader{cmd: cmd, out: out, cancel: cancel, stderr: stderr, timeout: to}
+	r.watchdog = time.AfterFunc(time.Hour, func() { r.timedOut.Store(true); cancel() })
+	r.watchdog.Stop()
+	return r, nil
 }
 
 type ffmpegReader struct {
@@ -60,12 +78,21 @@ type ffmpegReader struct {
 	stderr *limitedBuffer
 	frames int
 
+	timeout  time.Duration
+	watchdog *time.Timer
+	timedOut atomic.Bool
+
 	closeOnce sync.Once
 	waitErr   error
 }
 
 func (r *ffmpegReader) ReadFrame(buf []byte) error {
+	r.watchdog.Reset(r.timeout)
 	_, err := io.ReadFull(r.out, buf)
+	r.watchdog.Stop()
+	if r.timedOut.Load() {
+		return ErrFrameTimeout
+	}
 	if err == nil {
 		r.frames++
 		return nil
@@ -96,6 +123,7 @@ func (r *ffmpegReader) wait() error {
 }
 
 func (r *ffmpegReader) Close() error {
+	r.watchdog.Stop()
 	r.cancel() // kills the process if it is still running
 	_ = r.wait()
 	return nil

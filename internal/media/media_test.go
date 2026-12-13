@@ -358,3 +358,67 @@ func TestLimitedBuffer(t *testing.T) {
 		t.Fatal("exceeded max")
 	}
 }
+
+func TestDisguisedFilesAreRejected(t *testing.T) {
+	needFFmpeg(t)
+	dir := t.TempDir()
+	real := makeClip(t, "real.mp4", "libx264", 64, 48, 10, 1)
+	data, _ := os.ReadFile(real)
+	if err := os.WriteFile(filepath.Join(dir, "real.mp4"), data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// a concat script and an HLS playlist pretending to be MP4 files
+	concat := filepath.Join(dir, "evil_concat.mp4")
+	hls := filepath.Join(dir, "evil_hls.mp4")
+	_ = os.WriteFile(concat, []byte("ffconcat version 1.0\nfile real.mp4\n"), 0o644)
+	_ = os.WriteFile(hls, []byte("#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXTINF:1,\nfile://"+filepath.Join(dir, "real.mp4")+"\n#EXT-X-ENDLIST\n"), 0o644)
+
+	p := &Prober{Path: "ffprobe"}
+	if err := p.Validate(filepath.Join(dir, "real.mp4")); err != nil {
+		t.Fatalf("real clip rejected: %v", err)
+	}
+	spec := streamer.Spec{Width: 64, Height: 48, FPS: 10}
+	for _, evil := range []string{concat, hls} {
+		if err := p.Validate(evil); err == nil {
+			t.Errorf("prober accepted %s", filepath.Base(evil))
+		}
+		r, err := (&FFmpegDecoder{Path: "ffmpeg"}).Open(context.Background(), evil, spec)
+		if err != nil {
+			continue
+		}
+		n, _, rerr := readAll(t, r, spec)
+		r.Close()
+		if n != 0 || rerr == nil {
+			t.Errorf("decoder decoded %s: frames=%d err=%v", filepath.Base(evil), n, rerr)
+		}
+	}
+}
+
+func TestDecodeArgsRestrictContainerAndProtocols(t *testing.T) {
+	j := strings.Join(DecodeArgs("/x.mp4", streamer.Spec{Width: 2, Height: 2, FPS: 1}), " ")
+	if !strings.Contains(j, "-protocol_whitelist file -f mov -i /x.mp4") {
+		t.Fatalf("args: %s", j)
+	}
+}
+
+func TestDecoderFrameTimeout(t *testing.T) {
+	// a fake "ffmpeg" that hangs without producing output
+	script := filepath.Join(t.TempDir(), "ffmpeg")
+	if err := os.WriteFile(script, []byte("#!/bin/sh\nexec sleep 30\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	spec := streamer.Spec{Width: 8, Height: 8, FPS: 5}
+	r, err := (&FFmpegDecoder{Path: script, FrameTimeout: 200 * time.Millisecond}).Open(context.Background(), "x.mp4", spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	start := time.Now()
+	err = r.ReadFrame(make([]byte, spec.FrameSize()))
+	if !errors.Is(err, ErrFrameTimeout) {
+		t.Fatalf("err = %v", err)
+	}
+	if d := time.Since(start); d > 5*time.Second {
+		t.Fatalf("timeout took %s", d)
+	}
+}

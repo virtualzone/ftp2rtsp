@@ -23,7 +23,8 @@ func (p *Prober) Validate(path string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), to)
 	defer cancel()
 	out, err := exec.CommandContext(ctx, p.Path,
-		"-v", "error", "-select_streams", "v:0",
+		"-v", "error", "-protocol_whitelist", "file", "-f", "mov",
+		"-select_streams", "v:0",
 		"-show_entries", "stream=codec_name,width,height",
 		"-of", "csv=p=0", path).CombinedOutput()
 	if err != nil {

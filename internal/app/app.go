@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/virtualzone/ftp2rtsp/internal/cleanup"
 	"github.com/virtualzone/ftp2rtsp/internal/config"
 	"github.com/virtualzone/ftp2rtsp/internal/ftpsrv"
 	"github.com/virtualzone/ftp2rtsp/internal/media"
@@ -68,7 +69,7 @@ func Run(ctx context.Context, cfg *config.Config, log *slog.Logger) error {
 		roots[c.Name] = ftpsrv.CameraDir(cfg.DataDir, c.Name)
 	}
 	prober := &media.Prober{Path: cfg.FFprobePath}
-	w, err := watcher.New(watcher.Options{Roots: roots, Settle: cfg.SettleTime, Validate: prober.Validate, Log: log})
+	w, err := watcher.New(watcher.Options{Roots: roots, Settle: cfg.SettleTime, Validate: prober.Validate, RescanInterval: cfg.RescanInterval, Log: log})
 	if err != nil {
 		return fmt.Errorf("watcher: %w", err)
 	}
@@ -79,7 +80,7 @@ func Run(ctx context.Context, cfg *config.Config, log *slog.Logger) error {
 
 	// 3. per camera streamer + encoder
 	streamers := map[string]*streamer.Streamer{}
-	decoder := &media.FFmpegDecoder{Path: cfg.FFmpegPath}
+	decoder := &media.FFmpegDecoder{Path: cfg.FFmpegPath, FrameTimeout: cfg.FrameTimeout}
 	for _, c := range cfg.Cameras {
 		spec := streamer.Spec{Width: c.Width, Height: c.Height, FPS: cfg.StreamFPS}
 		url, err := mediamtx.PublishURL(cfg, c.Name)
@@ -103,6 +104,14 @@ func Run(ctx context.Context, cfg *config.Config, log *slog.Logger) error {
 		spawn(func() { enc.Run(ctx) })
 		spawn(func() { s.Run(ctx) })
 	}
+
+	// 3b. retention sweeper for files that are never played
+	rootList := make([]string, 0, len(roots))
+	for _, r := range roots {
+		rootList = append(rootList, r)
+	}
+	sweeper := &cleanup.Sweeper{Roots: rootList, MaxAge: cfg.Retention, Log: log}
+	spawn(func() { sweeper.Run(ctx) })
 
 	// 4. dispatch events
 	events := make(chan watcher.Event, 16)

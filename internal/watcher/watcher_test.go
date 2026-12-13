@@ -258,3 +258,67 @@ func TestStopsOnContextCancel(t *testing.T) {
 		t.Fatal("Run did not return")
 	}
 }
+
+func TestRescanPicksUpClipsWithoutEvents(t *testing.T) {
+	base := t.TempDir()
+	root := filepath.Join(base, "front")
+	p := filepath.Join(root, "2026", "missed.mp4")
+	write(t, p, "data") // exists before the watcher: no event will ever arrive
+	w, err := New(Options{Roots: map[string]string{"front": root}, Settle: 30 * time.Millisecond, RescanInterval: 60 * time.Millisecond, Log: quiet()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := make(chan Event, 4)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { w.Run(ctx, out); close(done) }()
+	defer func() { cancel(); <-done }()
+	select {
+	case ev := <-out:
+		if ev.Path != p || ev.Camera != "front" {
+			t.Fatalf("event %+v", ev)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("rescan did not find the clip")
+	}
+	// already emitted and unchanged: no duplicates from later rescans
+	select {
+	case ev := <-out:
+		t.Fatalf("duplicate event %+v", ev)
+	case <-time.After(400 * time.Millisecond):
+	}
+}
+
+func TestRescanDoesNotRetryRejectedClipUntilItChanges(t *testing.T) {
+	var calls atomic.Int32
+	h := start(t, Options{
+		Validate:        func(string) error { calls.Add(1); return errors.New("broken") },
+		ValidateRetries: 1,
+		RetryDelay:      10 * time.Millisecond,
+		RescanInterval:  50 * time.Millisecond,
+	}, "front")
+	p := filepath.Join(h.roots["front"], "bad.mp4")
+	write(t, p, "data")
+	time.Sleep(600 * time.Millisecond)
+	first := calls.Load()
+	if first != 2 { // first try + 1 retry, then rejected; rescans must not retry
+		t.Fatalf("validate calls = %d, want 2", first)
+	}
+	// a changed file is validated again
+	write(t, p, "different content")
+	time.Sleep(600 * time.Millisecond)
+	if calls.Load() <= first {
+		t.Fatal("changed file was not re-validated")
+	}
+	h.expectNone(t, 10*time.Millisecond)
+}
+
+func TestRescanOnDemandWatchesNewDirectories(t *testing.T) {
+	h := start(t, Options{}, "front")
+	dir := filepath.Join(h.roots["front"], "late")
+	_ = os.MkdirAll(dir, 0o755)
+	h.w.Rescan() // must not panic and must register the directory
+	p := filepath.Join(dir, "x.mp4")
+	write(t, p, "data")
+	h.expect(t, p)
+}

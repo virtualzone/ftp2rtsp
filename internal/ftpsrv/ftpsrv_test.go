@@ -378,3 +378,67 @@ func selfSigned(t *testing.T) (certFile, keyFile string) {
 	_ = os.WriteFile(keyFile, pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: kb}), 0o600)
 	return
 }
+
+func TestCameraFsWrappers(t *testing.T) {
+	dir := t.TempDir()
+	logs := &syncBuf{}
+	fs := newCameraFs("cam", dir, slog.New(slog.NewTextHandler(logs, nil)))
+
+	f, err := fs.Create("a.mp4") // Create goes through the upload wrapper
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString("hello "); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.Write([]byte("world")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.(*uploadFile).WriteAt([]byte("W"), 6); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := os.ReadFile(filepath.Join(dir, "a.mp4"))
+	if string(got) != "hello World" {
+		t.Fatalf("content = %q", got)
+	}
+	if !strings.Contains(logs.String(), "upload finished") || !strings.Contains(logs.String(), "bytes=12") {
+		t.Fatalf("log: %s", logs.String())
+	}
+	// reading a file is denied, opening a missing file reports not-exist, directories open
+	if _, err := fs.Open("a.mp4"); !os.IsPermission(err) {
+		t.Fatalf("read of file: %v", err)
+	}
+	if _, err := fs.Open("missing"); !os.IsNotExist(err) {
+		t.Fatalf("missing: %v", err)
+	}
+	d, err := fs.Open("/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.Close()
+	// failing upload (target directory does not exist)
+	if _, err := fs.Create("nodir/x.mp4"); err == nil {
+		t.Fatal("expected error")
+	}
+	if !strings.Contains(logs.String(), "cannot open file for upload") {
+		t.Fatalf("failure not logged: %s", logs.String())
+	}
+}
+
+func TestUploadFileCloseErrorIsReported(t *testing.T) {
+	dir := t.TempDir()
+	fs := newCameraFs("cam", dir, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	f, err := fs.Create("a.mp4")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err == nil { // double close fails and must be reported
+		t.Fatal("expected error on second close")
+	}
+}

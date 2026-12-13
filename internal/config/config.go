@@ -46,6 +46,14 @@ type Config struct {
 	// SettleTime is how long a file must be unchanged before it is
 	// considered completely uploaded.
 	SettleTime time.Duration
+	// RescanInterval is how often the camera directories are scanned for
+	// clips whose file system events were missed.
+	RescanInterval time.Duration
+	// Retention is how long files that are not played (snapshots, rejected
+	// clips, ...) stay on disk before they are deleted.
+	Retention time.Duration
+	// FrameTimeout aborts a clip when the decoder produces no frame for this long.
+	FrameTimeout time.Duration
 
 	FFmpegPath   string
 	FFprobePath  string
@@ -89,6 +97,9 @@ func Load(environ []string) (*Config, error) {
 		VideoBitrate:     l.str("VIDEO_BITRATE", "4M"),
 		X264Preset:       l.str("X264_PRESET", "veryfast"),
 		SettleTime:       l.duration("SETTLE_TIME", 2*time.Second),
+		RescanInterval:   l.duration("RESCAN_INTERVAL", time.Minute),
+		Retention:        l.duration("RETENTION", 24*time.Hour),
+		FrameTimeout:     l.duration("FRAME_TIMEOUT", 10*time.Second),
 		FFmpegPath:       l.str("FFMPEG_PATH", "ffmpeg"),
 		FFprobePath:      l.str("FFPROBE_PATH", "ffprobe"),
 		MediaMTXPath:     l.str("MEDIAMTX_PATH", "mediamtx"),
@@ -105,6 +116,9 @@ func Load(environ []string) (*Config, error) {
 		c.FTPPassivePorts = p
 	}
 
+	if c.Retention < time.Hour {
+		l.errf("RETENTION %s must be at least 1h", c.Retention)
+	}
 	if c.IdleFPS > c.StreamFPS {
 		l.errf("IDLE_FPS (%d) must not exceed STREAM_FPS (%d)", c.IdleFPS, c.StreamFPS)
 	}
