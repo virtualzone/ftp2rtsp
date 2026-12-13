@@ -1,0 +1,9 @@
+/ftp2rtsp
+/dist/
+*.out
+coverage.txt
+.DS_Store
+auto.crt
+auto.key
+*.crt
+*.key
