@@ -13,7 +13,7 @@ RUN go mod download
 COPY . .
 RUN CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=${CI_VERSION}" -o /out/ftp2rtsp ./cmd/ftp2rtsp
 
-FROM alpine:3.23
+FROM alpine:3.25
 RUN apk add --no-cache ffmpeg ca-certificates tzdata \
  && adduser -D -u 10001 ftp2rtsp \
  && mkdir /data && chown ftp2rtsp:ftp2rtsp /data
