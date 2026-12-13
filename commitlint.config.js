@@ -40,6 +40,8 @@ module.exports = {
   ],
   rules: {
     "header-max-length": [2, "always", 150],
+    // Dependabot titles start with a capital letter ("Bump ...")
+    "subject-case": [0],
     "scope-enum": [0],
     "scope-empty": [0],
     "conditional-scope": [2, "always"],
