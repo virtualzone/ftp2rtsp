@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.1.0](https://github.com/virtualzone/ftp2rtsp/compare/v1.0.0...v1.1.0) (2026-12-13)
+
+
+### ✨ Features
+
+* **streamer:** encode idle frames at IDLE_FPS and add optional VAAPI hardware encoding ([#8](https://github.com/virtualzone/ftp2rtsp/issues/8)) ([b1205d9](https://github.com/virtualzone/ftp2rtsp/commit/b1205d98a3538880d1ee602313cc6cfb7262a1a0))
+
 ## 1.0.0 (2026-12-13)
 
 
