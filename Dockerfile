@@ -3,7 +3,7 @@
 # MediaMTX is only used as a build stage to obtain its static binary. The
 # resulting image is a single container: ftp2rtsp supervises MediaMTX and
 # ffmpeg as child processes.
-FROM bluenviron/mediamtx:1.22.1@sha256:6f34ff2cb70de9822abf090b51e9a99cebf90f763b764e2364931df9cc27219a AS mediamtx
+FROM bluenviron/mediamtx:1.23.0@sha256:f4834aaaae8fc4ddd120c19e2355d970a3d261202a9050c4fa69e56c55ef8b4a AS mediamtx
 
 FROM golang:1.26-alpine@sha256:d8fb4fff81351d1107e8cf6e1e542e556dcb78bb55e70631c65813e4a4e685dd AS build
 ARG CI_VERSION=dev
